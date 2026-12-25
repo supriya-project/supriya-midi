@@ -1,5 +1,8 @@
 import os
 import platform
+import subprocess
+import sys
+import sysconfig
 
 import pytest
 
@@ -90,3 +93,23 @@ def test_get_compiled_api_by_name(name: str, expected_api: RtMidiAPI) -> None:
 
 def test_get_rtmidi_version() -> None:
     assert get_rtmidi_version() == "6.1.0"
+
+
+@pytest.mark.skipif(
+    not sysconfig.get_config_var("Py_GIL_DISABLED"),
+    reason="Only free-threaded Python can run without the GIL.",
+)
+def test_import_leaves_gil_disabled() -> None:
+    environment = {k: v for k, v in os.environ.items() if k != "PYTHON_GIL"}
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import supriya_midi, sys; print(sys._is_gil_enabled())",
+        ],
+        capture_output=True,
+        check=True,
+        env=environment,
+        text=True,
+    )
+    assert result.stdout.strip() == "False", result.stderr

@@ -151,3 +151,63 @@ def test_sending_from_several_threads(api: RtMidiAPI, midi_out: MidiOut) -> None
     for thread in threads:
         thread.join(10)
     assert sorted(received) == sorted(sysexes * 50)
+
+
+def test_changing_callback_while_messages_arrive(api: RtMidiAPI) -> None:
+    if api == RtMidiAPI.WINDOWS_MM:
+        pytest.skip(f"API {api} does not support virtual ports.")
+    # In a process of its own, since a mistake here can crash it.
+    script = f"""
+        import threading
+        import time
+        from supriya_midi import MidiIn, MidiOut, RtMidiAPI
+
+        api = RtMidiAPI({int(api)})
+        midi_in = MidiIn(api, "RtMidi GIL")
+        midi_out = MidiOut(api)
+        ports_before = midi_out.get_ports()
+        midi_in.open_virtual_port("in")
+        ports = midi_out.get_ports()
+        midi_out.open_port(next(i for i, p in enumerate(ports) if p not in ports_before))
+        end = time.monotonic() + 1.5
+        wrong = []
+
+        def send() -> None:
+            while time.monotonic() < end:
+                for _ in range(20):
+                    midi_out.send_message([0x90, 60, 1])
+                time.sleep(0.0005)
+
+        def read() -> None:
+            while time.monotonic() < end:
+                midi_in.get_message()
+
+        threads = [threading.Thread(target=target) for target in (send, read, read)]
+        for thread in threads:
+            thread.start()
+        while time.monotonic() < end:
+            token = object()
+
+            def callback(message, timestamp, data, token=token) -> None:
+                if data is not token:
+                    wrong.append(data)
+
+            midi_in.set_callback(callback, token)
+            midi_in.set_error_callback(lambda *args: None, object())
+            if token.__hash__() % 3:
+                midi_in.cancel_callback()
+        for thread in threads:
+            thread.join()
+        midi_in.close_port()
+        assert not wrong
+        print("ended")
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "ended" in result.stdout

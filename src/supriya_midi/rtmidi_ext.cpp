@@ -21,15 +21,26 @@ class Callback {
 public:
     void set(nb::object function, nb::object data)
     {
+        // Swap, so that the earlier objects are released after the lock is.
+        nb::ft_lock_guard lock(mutex_);
         std::swap(function_, function);
         std::swap(data_, data);
     }
 
-    std::pair<nb::object, nb::object> get() const { return { function_, data_ }; }
+    std::pair<nb::object, nb::object> get()
+    {
+        nb::ft_lock_guard lock(mutex_);
+        return { function_, data_ };
+    }
 
-    bool is_set() const { return function_.is_valid(); }
+    bool is_set()
+    {
+        nb::ft_lock_guard lock(mutex_);
+        return function_.is_valid();
+    }
 
 private:
+    nb::ft_mutex mutex_; // Without the GIL, RtMidi's thread may read meanwhile.
     nb::object function_;
     nb::object data_;
 };
@@ -240,7 +251,7 @@ NB_MODULE(rtmidi_ext, m)
                     midi_in->set_error_callback(callback, data);
                 } else if (auto* midi_out = dynamic_cast<PyRtMidiOut*>(&self)) {
                     midi_out->set_error_callback(callback, data);
-                } }, nb::arg("callback"), nb::arg("data") = nb::none())
+                } }, nb::lock_self(), nb::arg("callback"), nb::arg("data") = nb::none())
         .def("set_port_name", rtmidi_method<RtMidi>(&RtMidi::setPortName), nb::arg("port_name"));
 
     nb::class_<PyRtMidiIn, RtMidi>(m, "RtMidiIn")
@@ -248,22 +259,15 @@ NB_MODULE(rtmidi_ext, m)
             nb::arg("api") = RtMidi::Api::UNSPECIFIED,
             nb::arg("client_name") = "RtMidi Input Client",
             nb::arg("queue_size_limit") = 1024)
-        .def("cancel_callback",
-            &PyRtMidiIn::cancel_callback)
+        .def("cancel_callback", &PyRtMidiIn::cancel_callback, nb::lock_self())
         .def("get_current_api", &PyRtMidiIn::getCurrentApi)
-        .def("get_message",
-            [](PyRtMidiIn& self) {
+        .def("get_message", [](PyRtMidiIn& self) {
                 std::vector<unsigned char> message;
                 double timeStamp = call_rtmidi([&] { return self.getMessage(&message); });
-                return std::make_tuple(message, timeStamp);
-            })
-        .def("ignore_types", &PyRtMidiIn::ignoreTypes, nb::arg("sysex") = true,
-            nb::arg("timing") = true, nb::arg("active_sense") = true)
-        .def("set_buffer_size",
-            rtmidi_method<PyRtMidiIn>(&PyRtMidiIn::setBufferSize),
-            nb::arg("size") = 1024, nb::arg("count") = 4)
-        .def("set_callback", &PyRtMidiIn::set_callback,
-            nb::arg("callback"), nb::arg("data") = nb::none());
+                return std::make_tuple(message, timeStamp); }, nb::lock_self())
+        .def("ignore_types", &PyRtMidiIn::ignoreTypes, nb::lock_self(), nb::arg("sysex") = true, nb::arg("timing") = true, nb::arg("active_sense") = true)
+        .def("set_buffer_size", rtmidi_method<PyRtMidiIn>(&PyRtMidiIn::setBufferSize), nb::arg("size") = 1024, nb::arg("count") = 4)
+        .def("set_callback", &PyRtMidiIn::set_callback, nb::lock_self(), nb::arg("callback"), nb::arg("data") = nb::none());
 
     nb::class_<PyRtMidiOut, RtMidi>(m, "RtMidiOut")
         .def(nb::init<RtMidi::Api, const std::string&>(),
