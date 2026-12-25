@@ -1,7 +1,8 @@
-#include <memory>
+#include <mutex>
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -14,15 +15,29 @@
 namespace nb = nanobind;
 using namespace nb::literals;
 
-struct CallbackHandle {
-    nb::object callback;
-    nb::object data;
-
-    CallbackHandle(nb::handle callback, nb::handle data)
-        : callback(nb::borrow<nb::object>(callback))
-        , data(nb::borrow<nb::object>(data))
+// What Python set as a callback. RtMidi gets a pointer to this. It stays valid as
+// long as the client does, while the callback may change at any time.
+class Callback {
+public:
+    void set(nb::object function, nb::object data)
     {
+        std::swap(function_, function);
+        std::swap(data_, data);
     }
+
+    std::pair<nb::object, nb::object> get() const { return { function_, data_ }; }
+
+    bool is_set() const { return function_.is_valid(); }
+
+private:
+    nb::object function_;
+    nb::object data_;
+};
+
+// A client that one thread at a time may use. Recursive, since an error callback
+// may use the client that reports the error.
+struct Lockable {
+    std::recursive_mutex mutex;
 };
 
 // How many calls into RtMidi this thread is making for Python.
@@ -55,12 +70,18 @@ auto call_rtmidi(F&& function)
     }
 }
 
-// Bind a method so that Python calls it through call_rtmidi().
+// Bind a method of RtMidi that may wait, for example for its input thread. That
+// thread needs the GIL to run a callback, so release it. The client is locked
+// instead, as RtMidi doesn't expect calls from several threads at once.
 template <typename Self, typename R, typename Class, typename... Args>
 auto rtmidi_method(R (Class::*method)(Args...))
 {
     return [method](Self& self, Args... args) {
-        return call_rtmidi([&] { return (self.*method)(args...); });
+        return call_rtmidi([&] {
+            nb::gil_scoped_release release;
+            std::lock_guard lock(dynamic_cast<Lockable&>(self).mutex);
+            return (self.*method)(args...);
+        });
     };
 }
 
@@ -68,10 +89,12 @@ void callback_function(double timeStamp, std::vector<unsigned char>* message,
     void* userData)
 {
     nb::gil_scoped_acquire gil;
-    auto* handle = static_cast<CallbackHandle*>(userData);
+    auto [function, data] = static_cast<Callback*>(userData)->get();
+    if (!function.is_valid()) {
+        return; // Cancelled while this thread waited for the GIL.
+    }
     try {
-        nb::borrow<nb::callable>(handle->callback)(message, timeStamp,
-            nb::borrow(handle->data));
+        function(message, timeStamp, data);
     } catch (nb::python_error& e) {
         e.discard_as_unraisable(__func__);
     }
@@ -84,11 +107,10 @@ void error_callback_function(RtMidiError::Type type,
     // thread of its own. So none may leave this function: call_rtmidi() raises
     // the first one, and the others are reported.
     nb::gil_scoped_acquire gil;
-    auto* handle = static_cast<CallbackHandle*>(userData);
-    auto call_handle = [&](bool raise) {
+    auto [function, data] = static_cast<Callback*>(userData)->get();
+    auto call_function = [&, &function = function, &data = data](bool raise) {
         try {
-            nb::borrow<nb::callable>(handle->callback)(type, errorText,
-                nb::borrow(handle->data));
+            function(type, errorText, data);
         } catch (nb::python_error& e) {
             if (raise) {
                 e.restore();
@@ -99,33 +121,30 @@ void error_callback_function(RtMidiError::Type type,
     };
     if (PyErr_Occurred()) {
         nb::error_scope first_error;
-        call_handle(false);
+        call_function(false);
     } else {
-        call_handle(calls_from_python > 0);
+        call_function(calls_from_python > 0);
     }
 }
 
 template <typename RtMidiType>
-class PyRtMidi : public RtMidiType {
+class PyRtMidi : public RtMidiType, public Lockable {
 public:
     using RtMidiType::RtMidiType;
 
     ~PyRtMidi() noexcept override
     {
-        if (error_callback_handle_) {
-            RtMidiType::setErrorCallback(nullptr, nullptr);
-        }
+        RtMidiType::setErrorCallback(nullptr, nullptr);
     }
 
     void set_error_callback(nb::callable callback, nb::object data)
     {
-        auto handle = std::make_unique<CallbackHandle>(callback, data);
-        RtMidiType::setErrorCallback(&error_callback_function, handle.get());
-        error_callback_handle_ = std::move(handle);
+        error_callback_.set(std::move(callback), std::move(data));
+        RtMidiType::setErrorCallback(&error_callback_function, &error_callback_);
     }
 
 private:
-    std::unique_ptr<CallbackHandle> error_callback_handle_;
+    Callback error_callback_;
 };
 
 class PyRtMidiIn : public PyRtMidi<RtMidiIn> {
@@ -134,29 +153,28 @@ public:
 
     ~PyRtMidiIn() noexcept override
     {
-        if (callback_handle_) {
-            RtMidiIn::cancelCallback();
-        }
+        // RtMidi's input thread uses callback_, so it has to end first.
+        nb::gil_scoped_release release;
+        RtMidiIn::closePort();
     }
 
     void cancel_callback()
     {
-        RtMidiIn::cancelCallback();
-        callback_handle_.reset();
+        call_rtmidi([&] { RtMidiIn::cancelCallback(); });
+        callback_.set({ }, { });
     }
 
     void set_callback(nb::callable callback, nb::object data)
     {
-        auto handle = std::make_unique<CallbackHandle>(callback, data);
-        if (callback_handle_) {
-            RtMidiIn::cancelCallback();
+        const bool replacing = callback_.is_set();
+        callback_.set(std::move(callback), std::move(data));
+        if (!replacing) {
+            call_rtmidi([&] { RtMidiIn::setCallback(&callback_function, &callback_); });
         }
-        RtMidiIn::setCallback(&callback_function, handle.get());
-        callback_handle_ = std::move(handle);
     }
 
 private:
-    std::unique_ptr<CallbackHandle> callback_handle_;
+    Callback callback_;
 };
 
 using PyRtMidiOut = PyRtMidi<RtMidiOut>;
@@ -231,7 +249,7 @@ NB_MODULE(rtmidi_ext, m)
             nb::arg("client_name") = "RtMidi Input Client",
             nb::arg("queue_size_limit") = 1024)
         .def("cancel_callback",
-            rtmidi_method<PyRtMidiIn>(&PyRtMidiIn::cancel_callback))
+            &PyRtMidiIn::cancel_callback)
         .def("get_current_api", &PyRtMidiIn::getCurrentApi)
         .def("get_message",
             [](PyRtMidiIn& self) {
@@ -244,7 +262,7 @@ NB_MODULE(rtmidi_ext, m)
         .def("set_buffer_size",
             rtmidi_method<PyRtMidiIn>(&PyRtMidiIn::setBufferSize),
             nb::arg("size") = 1024, nb::arg("count") = 4)
-        .def("set_callback", rtmidi_method<PyRtMidiIn>(&PyRtMidiIn::set_callback),
+        .def("set_callback", &PyRtMidiIn::set_callback,
             nb::arg("callback"), nb::arg("data") = nb::none());
 
     nb::class_<PyRtMidiOut, RtMidi>(m, "RtMidiOut")
