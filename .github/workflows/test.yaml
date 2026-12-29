@@ -34,7 +34,7 @@ jobs:
     - name: Install supriya-midi
       run: uv sync
     - name: Run prek
-      uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
+      uses: j178/prek-action@a823005f58e444f53aa44082571ac2cc45c38a87 # v3.1.3
 
   # N.B. /dev/snd/seq isn't available on the Ubuntu runner and I haven't
   # succeeded in spinning up a nested Multipass VM so we'll just test OSX and
