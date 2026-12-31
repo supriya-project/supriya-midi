@@ -39,7 +39,7 @@ set(RTMIDI_BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
 set(RTMIDI_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 
 add_subdirectory(ext/rtmidi EXCLUDE_FROM_ALL)
-nanobind_add_module(rtmidi_ext src/supriya_midi/rtmidi_ext.cpp)
+nanobind_add_module(rtmidi_ext FREE_THREADED src/supriya_midi/rtmidi_ext.cpp)
 target_include_directories(rtmidi_ext PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ext/rtmidi)
 target_link_libraries(rtmidi_ext PRIVATE rtmidi)
 install(TARGETS rtmidi_ext DESTINATION supriya_midi)

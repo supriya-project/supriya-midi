@@ -130,14 +130,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {os: macos-26,         arch: x86_64, build: "cp3{11,12,13,14,15}-*",          dist: macos-amd}
-        - {os: macos-26,         arch: arm64,  build: "cp3{11,12,13,14,15}-*",          dist: macos-arm}
-        - {os: ubuntu-24.04,     arch: auto,   build: "cp3{11,12,13,14,15}-manylinux*", dist: manylinux-amd}
-        - {os: ubuntu-24.04,     arch: auto,   build: "cp3{11,12,13,14,15}-musllinux*", dist: musllinux-amd}
-        - {os: ubuntu-24.04-arm, arch: auto,   build: "cp3{11,12,13,14,15}-manylinux*", dist: manylinux-arm}
-        - {os: ubuntu-24.04-arm, arch: auto,   build: "cp3{11,12,13,14,15}-musllinux*", dist: musllinux-arm}
-        - {os: windows-latest,   arch: AMD64,  build: "cp3{11,12,13,14,15}-*",          dist: windows-amd}
-        - {os: windows-11-arm,   arch: ARM64,  build: "cp3{11,12,13,14,15}-*",          dist: windows-arm}
+        - {os: macos-26,         arch: x86_64, build: "cp3{11,12,13,14,15}-* cp3{14,15}t-*",                   dist: macos-amd}
+        - {os: macos-26,         arch: arm64,  build: "cp3{11,12,13,14,15}-* cp3{14,15}t-*",                   dist: macos-arm}
+        - {os: ubuntu-24.04,     arch: auto,   build: "cp3{11,12,13,14,15}-manylinux* cp3{14,15}t-manylinux*", dist: manylinux-amd}
+        - {os: ubuntu-24.04,     arch: auto,   build: "cp3{11,12,13,14,15}-musllinux* cp3{14,15}t-musllinux*", dist: musllinux-amd}
+        - {os: ubuntu-24.04-arm, arch: auto,   build: "cp3{11,12,13,14,15}-manylinux* cp3{14,15}t-manylinux*", dist: manylinux-arm}
+        - {os: ubuntu-24.04-arm, arch: auto,   build: "cp3{11,12,13,14,15}-musllinux* cp3{14,15}t-musllinux*", dist: musllinux-arm}
+        - {os: windows-latest,   arch: AMD64,  build: "cp3{11,12,13,14,15}-* cp3{14,15}t-*",                   dist: windows-amd}
+        - {os: windows-11-arm,   arch: ARM64,  build: "cp3{11,12,13,14,15}-* cp3{14,15}t-*",                   dist: windows-arm}
 
   test-wheels:
     name: Test wheels
@@ -161,7 +161,7 @@ jobs:
     - name: List wheels
       run: ls -l dist/
     - name: Install wheel
-      run: pip install ./dist/*cp315*
+      run: pip install ./dist/*cp315-cp315-*
       shell: bash
     - name: Install pytest
       run: pip install pytest pytest-cov
